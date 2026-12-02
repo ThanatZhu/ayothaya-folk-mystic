@@ -5,6 +5,7 @@ import path from 'node:path';
 import {WebSocket} from 'ws';
 import {RealmServer} from '../server/realm.js';
 import {LocalStore,FirebaseStore} from '../server/storage.js';
+import {accountKey,season as cbtSeason,end as cbtClose} from '../server/cbt-arena.js';
 import {createHost} from '../server/host.js';
 import {initialSave} from '../realm-state.js';
 import {CLASSES,NOVICE} from '../classes.js';
@@ -89,6 +90,27 @@ function transactionDB(){
  const ref=name=>({path:name,collection:part=>({doc:id=>ref(name+'/'+part+'/'+id)})});
  return {docs,collection:name=>({doc:id=>ref(name+'/'+id),get:async()=>({docs:[...docs].filter(([k])=>k.startsWith(name+'/')&&k.split('/').length===2).map(([,v])=>({data:()=>structuredClone(v)}))})}),runTransaction(fn){const task=queue.then(async()=>{const writes=[];const tx={get:async r=>({exists:docs.has(r.path),data:()=>structuredClone(docs.get(r.path))}),set:(r,d)=>writes.push(()=>docs.set(r.path,structuredClone(d))),update:(r,d)=>writes.push(()=>docs.set(r.path,{...docs.get(r.path),...structuredClone(d)})),delete:r=>writes.push(()=>docs.delete(r.path))};const result=await fn(tx);writes.forEach(f=>f());return result;});queue=task.catch(()=>{});return task;}};
 }
+test('CBT ticket and private inbox commit together across simultaneous character logins',async t=>{
+ t.mock.method(Date,'now',()=>cbtClose+3600000);
+ const db=transactionDB(),store=new FirebaseStore(db);
+ await store.renewAuthority();
+ const uid='old-google',key=accountKey(uid);
+ await store.sealCbt({at:Date.now(),awards:[{key,rank:1,name:'Hero'}]});
+ const identity=slotId=>({uid,slotId,serverId:'server-1'});
+ for(const slot of ['slot-1','slot-2']){
+  const record={serverId:'server-1',character:{name:'Hero',classId:'novice',gender:'male'},state:initialSave()};
+  db.docs.set('players/'+uid+'/characters/'+slot,record);
+  db.docs.set('multiplayerProfiles/'+uid+'/characters/'+slot,{record});
+ }
+ const attempts=await Promise.allSettled([store.acquire(identity('slot-1'),'first'),store.acquire(identity('slot-2'),'second')]);
+ assert.equal(attempts.filter(x=>x.status==='fulfilled').length,1);
+ const first=attempts[0].value;assert.equal(first.record.mailbox.messages[0].attachments.goldBars,2000);
+ assert.equal(db.docs.get('multiplayerRuntime/'+cbtSeason+'/awards/'+key).delivered,true);
+ await store.checkpoint(first,first.record,{release:true});
+ const second=await store.acquire(identity('slot-2'),'retry');
+ assert.equal(second.record.mailbox?.messages?.length??0,0);
+ assert.equal(db.docs.get('multiplayerProfiles/'+uid+'/characters/slot-1').record.mailbox.messages.length,1);
+});
 test('cloud adapter fences runtime and account leases; refuses legacy save races',async()=>{
  const db=transactionDB(),a=new FirebaseStore(db),b=new FirebaseStore(db),identity={uid:'google-user',serverId:'server-1',slotId:'slot-1'},row={serverId:'server-1',revision:1,character:{name:'ผู้ทดสอบ',gender:'female',classId:'novice'},state:initialSave()};
  db.docs.set('players/google-user/characters/slot-1',row);await a.renewAuthority();await assert.rejects(b.renewAuthority(),/another-authority/);

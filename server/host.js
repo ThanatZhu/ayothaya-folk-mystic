@@ -7,6 +7,7 @@ import {arenaReservation} from './arena-rooms166.js';
 import {identityAction} from '../identity166.js';
 import {grantClassReward,chooseClassSet} from '../class-reward192.js';
 import {classRewardBackfill} from './class-reward-backfill192.js';
+import {createSeason,start as cbtStart,end as cbtEnd,realmId as cbtRealm} from './cbt-arena.js';
 import {buyPremiumItem} from '../premium-shop-action.js';
 import {drawAmulets} from '../amulet-gacha.js';
 import {AMULET_CRAFT_SHARDS} from '../rainbow-crafting.js';
@@ -106,6 +107,8 @@ function loadBooks(saved){realm.econ=createLedger({saved});realm.goldEcon=create
  if(mode==='local'&&store?.loadEconomy){loadBooks(await store.loadEconomy());econReady=true;}
  if(mode==='local'&&store?.loadMapBosses)realm.mapBosses.restore(await store.loadMapBosses());
  if(store?.saveMapBosses)realm.mapBosses.onChange=rows=>trackWrite(store.saveMapBosses(rows));
+ const season=store?.putCbtRound?createSeason(store):null;
+ if(season)realm.onCbtRound=(...args)=>{const job=season.record(...args);if(job)trackWrite(job).catch(e=>console.error('cbt-round',e.message));};
  const toDiscord=discordPoster();if(toDiscord)realm.onAnnounce=toDiscord; // 0.96 war + tournament news (DISCORD_WEBHOOK_URL)
  // 0.47 guilds: loaded once, written on each change (rare: create/join/leave/emblem), outside the per-player saves.
  // 0.70 market: shops stay open while their owners are offline, so they live outside the player saves.
@@ -215,6 +218,16 @@ function loadBooks(saved){realm.econ=createLedger({saved});realm.goldEcon=create
    mutationDone=()=>{mutations.delete(pending);done();};
   }
   if(url.pathname==='/health'){reply(200,{contentVersion:catalog.version??0,commit:process.env.RENDER_GIT_COMMIT?.slice(0,7)??null,ok:!closing,authority:authoritative(),protocol:1,movementPrediction:1,autoWalkSchema:1,adventurerHire:1,bridgeRouting:1,worldReset:1,maintenance:!!reset?.maintenance,shopLifecycle:1,marketBrowse:1,marketDemand:1,classReward:classRewards?192:0,classRewardBackfill:classRewardState?{scanned:classRewardState.scanned,eligible:classRewardState.eligible,delivered:classRewardState.delivered,scanComplete:classRewardState.scanComplete,pending:classRewardState.pending.length}:null,routeRunSchema:1,mapBossSchema:1,evidenceLog:1,consentSchema:1,financeBooks:1,mailGradedGear:1,monsterTypes:MONSTER_TYPES.length,questDialogue:1,storySchema:STORY_VERSION,petPreview:1,petSystem:2,petStatBuild:1,farmUtility:221,auctionSchema:1,rankedMatchmaking:223,progressionCurve:XP_CURVE,pvpBalance:223,cardRemovalFee:CARD_REMOVAL_FEE,skillCriticals:1,skillDamageFormula:244,adminLevels:1,rainbowCrafting:1,guildWarPodium:1,weaponCrafting:188,statResetItem:189,statHold:189,amuletGacha:1,amuletCraftShards:AMULET_CRAFT_SHARDS,premiumShop:1,observerMode:1,dropReports:1,victoryLoot:1,groundLoot:1,petGroundLoot:1,conquestYakshaOnly:1,autoPickedAnywhere:1,monsterTerritory:1,combatTiming:2,bossResults:1,bossDirectory:1,guildDirectory:1,arenaRooms:1,renameCard:1,respawnChoice:1,revivalTalisman:200,spiritCompanion:185,autoTargeting:1,refineSlots:6,refineMax:20,refineTiers:4,refineSequence:1,mailboxSchema:1,inventoryStacks:243,mailboxBulk:1,albumDeposits:2,leaderboardAvatars:1,premiumCurrency:'gold-bar',classStatReset:true,noviceTraining:{skills:NOVICE_SLOTS.length,maxRank:NOVICE_MAX},roleSchema:realm.roleSkills?1:0,skillRework:119,skillGcd:ROLE_GLOBAL_CD,mode,players:realm.peers.size,rooms:realm.rooms.size,capacity,admins:adminEmails().size,configKeys:configKeys(process.env),channels:realm.channelCounts(),bandwidth:metrics});return;}
+  if(url.pathname==='/cbt-arena'&&req.method==='GET'){
+   if(!season||!authoritative()||closing){reply(503,{error:'authority-unavailable'});return;}
+   try{
+    const standings=Date.now()<cbtStart?[]:await season.board();
+    const final=Date.now()>=cbtEnd?await store.getCbtDecision():null;
+    const byAccount=new Map(standings.map(r=>[r.key,r]));
+    const visible=final?final.awards.map(a=>byAccount.get(a.key)).filter(Boolean):standings.slice(0,10);
+    reply(200,{serverId:cbtRealm,startsAt:cbtStart,endsAt:cbtEnd,final:!!final,rows:visible.map(({name,points,matches,opponents})=>({name,points,matches,opponents}))});
+   }catch{reply(503,{error:'standings-unavailable'});}return;
+  }
   if(url.pathname==='/dashboard'){
    // 0.121 the dashboard lists player names, positions and logs, so it needs the same admin gate as /admin (a verified
    // admin Gmail). /health stays public for status checks. Local dev trusts its own loopback origin.
@@ -252,6 +265,18 @@ function loadBooks(saved){realm.econ=createLedger({saved});realm.goldEcon=create
     if(!adminEmails().size){reply(403,{error:'admin-unset'});return;}
     let d;try{d=await authenticate(String(req.headers.authorization??'').replace(/^Bearer /,''));}catch{reply(401,{error:'bad-token'});return;}
     if(!isAdmin(d)){console.warn('admin-denied',d.email??d.uid);reply(403,{error:'not-admin'});return;}who=d.email;
+   }
+   if(url.pathname==='/admin/cbt-arena'){
+    if(!season||!authoritative()||reset?.maintenance||closing){reply(503,{error:'authority-unavailable'});return;}
+    try{
+     if(req.method==='GET'){reply(200,{rows:await season.board(),decision:await store.getCbtDecision()});return;}
+     if(req.method==='POST'){
+      let data='';for await(const chunk of req){data+=chunk;if(data.length>16000){reply(413,{error:'too-large'});return;}}
+      const input=JSON.parse(data||'{}');if(input.confirm!=='cbt-arena-dec26'){reply(400,{error:'confirm-season'});return;}
+      const decision=await season.settle(input.playoff??[]);audit('cbt-arena-settled',who);reply(200,decision);return;
+     }
+     reply(405,{error:'method'});return;
+    }catch(e){reply(409,{error:e.message});return;}
    }
    if(url.pathname.startsWith('/admin/world-reset')){
     if(mode!=='local'&&!OWNER_EMAILS.includes(String(who).toLowerCase())){reply(403,{error:'owner-required'});return;}
@@ -696,7 +721,7 @@ function loadBooks(saved){realm.econ=createLedger({saved});realm.goldEcon=create
    if(store?.listProfiles&&Date.now()-heldAt>6*3600e3){heldAt=Date.now();store.listProfiles().then(rows=>{realm.econ.setHeld(rows.reduce((a,r)=>a+(Number(r.record?.bag?.coins)||0),0),rows.length);const g=goldHoldings(rows,realm.mailAnnouncements??[]);realm.goldEcon.setHeld(g.held,g.holders,g.mailGold);}).catch(e=>console.error('economy-held',e.message));}
    if(store?.saveEconomy&&econDirty()&&Date.now()-econSavedAt>300000){econSavedAt=Date.now();trackWrite(saveBooks()).catch(e=>console.error('economy-save',e.message));}
   }
-  const logSaver=setInterval(()=>{if(reset?.maintenance)return;saveEconomy();drainWarMail();drainClassRewards();drainGoldWipe();for(const [serverId,book]of auctionBooks)if(book.lots.some(l=>l.status==='open'&&l.endsAt<=auctionNow()))trackWrite(readAuctions(serverId)).catch(e=>console.error('auction-expiry',e.message));if(authoritative())realm.mapBosses.persist()?.catch(()=>{});if(realm.logs.length!==lastLogSaveCount&&Date.now()-lastLogSaveAt>=300000){lastLogSaveCount=realm.logs.length;lastLogSaveAt=Date.now(); // dashboard logs: one write per 5 min, not per 10 s
+  const logSaver=setInterval(()=>{if(reset?.maintenance)return;saveEconomy();if(season&&authoritative())trackWrite(season.flush()).catch(e=>console.error('cbt-round-retry',e.message));drainWarMail();drainClassRewards();drainGoldWipe();for(const [serverId,book]of auctionBooks)if(book.lots.some(l=>l.status==='open'&&l.endsAt<=auctionNow()))trackWrite(readAuctions(serverId)).catch(e=>console.error('auction-expiry',e.message));if(authoritative())realm.mapBosses.persist()?.catch(()=>{});if(realm.logs.length!==lastLogSaveCount&&Date.now()-lastLogSaveAt>=300000){lastLogSaveCount=realm.logs.length;lastLogSaveAt=Date.now(); // dashboard logs: one write per 5 min, not per 10 s
 trackWrite(store?.saveDashboardLogs?.(realm.logs)).catch(()=>{});}},10000);
  return {server,realm,wss,evidence,async close(){closing=true;await auctionQueue;await evidence?.stop();clearInterval(tick);clearInterval(authority);clearInterval(autosave);clearInterval(heartbeat);clearInterval(backgroundWalks);clearInterval(logSaver);if(!reset?.maintenance){
   // 0.114.2 a redeploy gives us ~9 s: players' progress first (all at once, 6 s cap), then shops, bosses, guild/leader/
@@ -704,7 +729,7 @@ trackWrite(store?.saveDashboardLogs?.(realm.logs)).catch(()=>{});}},10000);
   const capped=(p,ms)=>{let t;return Promise.race([Promise.resolve(p).catch(()=>{}),new Promise(r=>{t=setTimeout(r,ms);})]).finally(()=>clearTimeout(t));};
   await capped(Promise.allSettled([...sessions.values()].map(s=>{s.closing=true;s.peer.suspended=true;return checkpoint(s,true);})),6000);
   const later=f=>Promise.resolve().then(f); // one failing save (even a synchronous throw) never stops the shutdown
-  const dirty=[...[...realm.guildsDirty].filter(g=>realm.guilds.get(g.id)===g&&store?.saveGuild).map(g=>later(()=>store.saveGuild(g))),...[...realm.leadersDirty].filter(()=>store?.saveLeaders).map(id=>later(()=>saveLeader(id,realm.leaders.get(id)))),...[...realm.pricesDirty].filter(()=>store?.savePrices).map(id=>later(()=>store.savePrices(id,realm.prices.get(id)))),...(econReady&&authoritative()&&econDirty()&&store?.saveEconomy?[later(saveBooks)]:[])];
+  const dirty=[...(season&&authoritative()?[later(()=>season.flush())]:[]),...[...realm.guildsDirty].filter(g=>realm.guilds.get(g.id)===g&&store?.saveGuild).map(g=>later(()=>store.saveGuild(g))),...[...realm.leadersDirty].filter(()=>store?.saveLeaders).map(id=>later(()=>saveLeader(id,realm.leaders.get(id)))),...[...realm.pricesDirty].filter(()=>store?.savePrices).map(id=>later(()=>store.savePrices(id,realm.prices.get(id)))),...(econReady&&authoritative()&&econDirty()&&store?.saveEconomy?[later(saveBooks)]:[])];
   await capped(Promise.allSettled([classRewardTask,goldWipeTask,later(()=>realm.flushShops()),later(()=>realm.mapBosses.flush()).catch(e=>console.error('map-boss-save',e.message)),later(()=>store?.saveDashboardLogs?.(realm.logs)),...dirty]),1500);
  }for(const ws of wss.clients)ws.close(1012,'restart');await new Promise(resolve=>wss.close(resolve));server.closeAllConnections?.();await new Promise(resolve=>server.close(resolve));if(mode==='firebase')await store.releaseAuthority().catch(()=>{});}};
 }

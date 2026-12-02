@@ -506,6 +506,7 @@ export class RealmServer{
   if(!w||!l||w.uid===l.uid)return;const room=arenaReservation(this,w.key);if(!room?.ranked||room!==arenaReservation(this,l.key)||room.roundId!==roundId||!roundId||room.scored||w.room.map.id!==ARENA_MAP||w.room!==l.room)return;room.scored=true;
   // Tester bouts award neither side competitive points.
   if(isRankingExcluded(w.character,l.character)||this.rankingExcluded(w.serverId,w.key)||this.rankingExcluded(l.serverId,l.key))return;
+  this.onCbtRound?.(w,l,draw,roundId,this.now());
   const a=this.arena(w.serverId),day=arenaDay(this.now());if(a.pairs?.day!==day)a.pairs={day,counts:{}};const pair=createHash('sha256').update([w.uid,l.uid].sort().join('|')).digest('hex').slice(0,24),n=a.pairs.counts[pair]??0;if(Object.keys(a.pairs.counts).length>=4000&&!n)return;
   if(n>=ARENA.pairDaily){for(const x of [w,l])x.world.notice('คู่นี้นับแต้มทัวร์นาเมนต์ครบ '+ARENA.pairDaily+' ครั้งของวันนี้แล้ว');return;}
   a.pairs.counts[pair]=n+1;this.arenaPairs.set(w.serverId+'|'+day+'|'+pair,n+1);

@@ -15,7 +15,7 @@ try{
  page.on('pageerror',e=>errors.push(e.message));
  await page.goto('http://127.0.0.1:8924/cbt-event-lab.html');
  await page.locator('#cbt-event[open]').waitFor();await page.evaluate(()=>document.fonts.ready);
- assert.match(await page.locator('#cbt-event').innerText(),/วันสิ้นสุด: ยังไม่กำหนด/);
+ assert.match(await page.locator('#cbt-event').innerText(),/4 ธ.ค. 2569 – 3 ม.ค. 2570/);
  await page.keyboard.press('Escape');assert.equal(await page.locator('#cbt-event').evaluate(d=>d.open),false);
  await page.locator('#cbt-event-chip').click();await page.locator('#cbt-event[open]').waitFor();
  checks.push('Automatic popup, Escape close and right event-icon reopening');
@@ -34,7 +34,7 @@ try{
     assert.equal(await page.locator('[data-reward-rank="4–9"]').count(),1);
     assert.equal(await page.locator('[data-reward-rank="10"]').count(),0);
    }
-   if(tab==='arena')assert.ok(await page.locator('.cbt-fairplay button').isDisabled());
+   if(tab==='arena')assert.ok(await page.locator('[data-cbt-board]').isVisible());
   }
   checks.push(`Contained, scrollable preview and reward tabs ${w}x${h}`);
  }

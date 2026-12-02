@@ -1,4 +1,5 @@
 import {deliverMail} from '../mailbox.js';
+import {accountKey,awardMailbox,end as cbtEnd,realmId as cbtRealm,season as cbtId} from './cbt-arena.js';
 import {readFile,writeFile,mkdir,rename,rm,appendFile,readdir} from 'node:fs/promises';
 import path from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
@@ -15,6 +16,22 @@ const copy=v=>structuredClone(v),ttl=300000; // a player's lease outlives the lo
 const staleFinance=current=>Object.assign(new Error('finance-stale'),{current});
 // Local mode never accepts Firebase users and is bound to loopback by the host.
 export class LocalStore{
+ async putCbtRound(round){
+  const dir=path.join(this.directory,cbtId,'rounds');await mkdir(dir,{recursive:true});
+  const file=path.join(dir,round.id+'.json');await writeFile(file+'.tmp',JSON.stringify(round));await rename(file+'.tmp',file);
+ }
+ async listCbtRounds(){
+  const dir=path.join(this.directory,cbtId,'rounds');
+  let names;try{names=await readdir(dir);}catch(e){if(e.code==='ENOENT')return [];throw e;}
+  return Promise.all(names.filter(n=>n.endsWith('.json')).map(async n=>JSON.parse(await readFile(path.join(dir,n),'utf8'))));
+ }
+ async getCbtDecision(){try{return JSON.parse(await readFile(path.join(this.directory,cbtId+'.json'),'utf8'));}catch(e){if(e.code==='ENOENT')return null;throw e;}}
+ sealCbt(decision){
+  this.cbtSeal=(this.cbtSeal??Promise.resolve()).catch(()=>{}).then(async()=>{
+   const prior=await this.getCbtDecision();if(prior)return prior;
+   const file=path.join(this.directory,cbtId+'.json');await writeFile(file+'.tmp',JSON.stringify(decision));await rename(file+'.tmp',file);return decision;
+  });return this.cbtSeal;
+ }
  constructor(directory){this.directory=directory;this.rows=new Map();this.auctions={};this.leases=new Map();this.queue=Promise.resolve();}
  async init(){await mkdir(this.directory,{recursive:true});try{const saved=JSON.parse(await readFile(path.join(this.directory,'profiles.json'),'utf8'));this.rows=new Map(Array.isArray(saved)?saved:saved.rows);this.auctions=Array.isArray(saved)?{}:saved.auctions??{};}catch(e){if(e.code!=='ENOENT')throw e;}return this;}
  async createLocal({name,gender='male'}){const uid='dev-'+randomUUID(),token=randomUUID()+randomUUID(),record={serverId:'server-1',slotId:'slot-1',revision:1,character:character({name,gender,classId:'novice'}),state:initialSave(),localTokenHash:createHash('sha256').update(token).digest('hex')};this.rows.set(uid,record);await this.flush();return {uid,token,record:copy(record)};}
@@ -23,7 +40,13 @@ export class LocalStore{
   const row=this.rows.get(identity.uid);if(!row||identity.slotId!=='slot-1')throw new Error('character-not-found');
   const lock=this.leases.get(identity.uid);if(!takeover&&lock&&lock.expires>Date.now())throw new Error('already-online');
   if(row.serverId!==identity.serverId)throw new Error('character-server');
-  this.leases.set(identity.uid,{id:leaseId,expires:Date.now()+ttl});return {identity,leaseId,record:copy(row)};
+  this.leases.set(identity.uid,{id:leaseId,expires:Date.now()+ttl});const session={identity,leaseId,record:copy(row)};
+  if(Date.now()>=cbtEnd&&identity.serverId===cbtRealm&&!row.cbtArenaAward){
+   const winner=(await this.getCbtDecision())?.awards.find(a=>a.key===accountKey(identity.uid));
+   const mailbox=winner&&awardMailbox(row,winner.rank);
+   if(mailbox){session.record={...row,mailbox,cbtArenaAward:cbtId};await this.checkpoint(session,session.record);}
+  }
+  return session;
  }
  async loadMailAnnouncements(){try{return JSON.parse(await readFile(path.join(this.directory,'mail-announcements.json'),'utf8'));}catch(e){if(e.code==='ENOENT')return [];throw e;}}
  saveMailAnnouncement(mail){const job=(this.mailQueue??Promise.resolve()).catch(()=>{}).then(async()=>{const rows=await this.loadMailAnnouncements(),r=deliverMail({messages:rows},mail);const file=path.join(this.directory,'mail-announcements.json');await writeFile(file+'.tmp',JSON.stringify(r.mailbox.messages),{mode:0o600});await rename(file+'.tmp',file);return r;});this.mailQueue=job;return job;}
@@ -102,6 +125,19 @@ export class LocalStore{
  flush(){this.queue=this.queue.catch(()=>{}).then(()=>this.writeProfiles());return this.queue;}
 }
 export class FirebaseStore{
+ cbtRef(){return this.db.collection('multiplayerRuntime').doc(cbtId);}
+ putCbtRound(round){return this.db.runTransaction(async tx=>{
+  await this.checkAuthority(tx);const ref=this.cbtRef().collection('rounds').doc(round.id);
+  if(!(await tx.get(ref)).exists)tx.set(ref,round);
+ });}
+ async listCbtRounds(){return (await this.cbtRef().collection('rounds').get()).docs.map(d=>d.data());}
+ async getCbtDecision(){const d=await this.cbtRef().get();return d.exists?d.data():null;}
+ sealCbt(decision){return this.db.runTransaction(async tx=>{
+  await this.checkAuthority(tx);const root=this.cbtRef(),prior=await tx.get(root);if(prior.exists)return prior.data();
+  tx.set(root,decision);
+  for(const {key,rank} of decision.awards)tx.set(root.collection('awards').doc(key),{rank,delivered:false});
+  return decision;
+ });}
  constructor(db){this.db=db;this.authorityId=randomUUID();this.authorityRef=db.collection('multiplayerRuntime').doc('authority');this.authorityUntil=0;}
  async renewAuthority(){
   const until=await this.db.runTransaction(async tx=>{const snap=await tx.get(this.authorityRef),now=Date.now();
@@ -214,8 +250,16 @@ export class FirebaseStore{
    if(!online.exists&&!(legacy.data().updatedAt?.toMillis?.()<MIRROR_CUTOFF)){const c=record.character??{};record.character={name:c.name,gender:c.gender,classId:'novice',...(c.appearance===undefined?{}:{appearance:c.appearance})};record.state=initialSave();}
    character(record.character); // Legacy XP is imported once; later joins use the private server profile.
    if(online.exists){const next=character({...legacy.data().character,classId:record.character.classId,jobId:record.character.jobId??''});validateCharacterChange(record.character,next,record.state);record.character=next;}
+   let awardDelivered=false;
+   if(Date.now()>=cbtEnd&&identity.serverId===cbtRealm){
+    const awardRef=this.cbtRef().collection('awards').doc(accountKey(identity.uid)),ticket=await tx.get(awardRef);
+    if(ticket.exists&&!ticket.data().delivered){
+     const mailbox=awardMailbox(record,ticket.data().rank);
+     if(mailbox){record.mailbox=mailbox;tx.set(awardRef,{...ticket.data(),delivered:true,slotId:identity.slotId});awardDelivered=true;}
+    }
+   }
    tx.set(refs.lease,{leaseId,expires:Date.now()+ttl,slotId:identity.slotId});
-   if(!online.exists)tx.set(refs.profile,{record,updatedAt:Date.now()});
+   if(!online.exists||awardDelivered)tx.set(refs.profile,{record,updatedAt:Date.now()});
    return {identity,leaseId,refs,record:copy(record),mirrorRevision:legacy.data().revision};
   });
  }

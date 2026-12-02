@@ -98,6 +98,11 @@ export function createSheetVfx(scene,world,{tier:forced=null,camera=null}={}){
   const wide=place==='around'||place==='area',basicScale=e.basic?(e.comboStep===3?2.45:2.15):null;
   const clip={key,actor,own,id,entry:e.basic?{...entry,ground:null}:entry,place,ultimate,direction,from:{...e.from},to:PIERCING.has(id)?{x:e.from.x+direction.x*skill.range,z:e.from.z+direction.z*skill.range}:{...e.to},start:clock-Math.max(0,e.lag??0),impacts,tail:sheetTail(e.timing,ultimate),hits:new Set(),holder:holder(),
    size:basicScale??(wide?clamp(radius*1.9,2.6,ultimate?8:6.5):ultimate?3.4:place==='shot'?1.9:2.3),ground:clamp(radius*2.5,2.4,ultimate?9:7)};
+  // Keep the master's counterstroke readable over large protective fields.
+  const riposte=id==='duel-riposte'&&!e.basic;
+  clip.holder.sprite.renderOrder=riposte?1:0;
+  clip.holder.smat.color.setHex(riposte?0x46ddff:0xffffff);
+  if(riposte)clip.size*=1.45;
   sheet(clip.entry.effect);if(clip.entry.ground)sheet(clip.entry.ground);clips.push(clip);return true;
  }
  // A real damage event of this cast puts the blow where and when the authority dealt it (once per hit index).

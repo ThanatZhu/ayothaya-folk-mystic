@@ -92,3 +92,20 @@ test('PvP reflection resolves once per hit and cannot recurse or award two wins 
 test('painted skill space maps the authored caster and target to actual world positions',()=>{
  const space=roleEffectSpace({x:10,z:20},{x:10,z:25},nav);assert.deepEqual(space.point({x:-2,y:0,z:0}),{x:10,y:0,z:20});assert.deepEqual(space.point({x:1.55,y:0,z:0}),{x:10,y:0,z:25});assert.ok(Math.abs(space.yaw-Math.PI/2)<1e-6);
 });
+
+test('a successful riposte removes one second per Flow rank from Sword Cleave once',()=>{
+ for(const rank of [0,1,3]){
+  const w=world('swordsman','duelist');
+  const slot=id=>w.skills.findIndex(s=>s.roleSkillId===id);
+  const cleave=slot('sword-cleave'), flow=slot('duel-flow'), riposte=slot('duel-riposte');
+  assert.ok([cleave,flow,riposte].every(i=>i>=0));
+  w.skillLevels[flow]=rank;
+  assert.equal(w.skill(riposte),true);
+  step(w,1.5);
+  w.cooldowns[cleave]=6;
+  w.roleCombat.incoming(100,w.mobs[0]);
+  assert.equal(w.cooldowns[cleave],6-rank);
+  w.roleCombat.incoming(100,w.mobs[0]);
+  assert.equal(w.cooldowns[cleave],6-rank);
+ }
+});
